@@ -1071,6 +1071,7 @@ BootLinux (BootInfo *Info)
   UINT32 SecondSizeActual = 0;
   UINT64 KernelSizeReserved = 0;
   UINTN DataSize;
+  BOOLEAN KernIntfLatestVersion = FALSE;
 
   /*Boot Image header information variables*/
   CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
@@ -1273,9 +1274,12 @@ BootLinux (BootInfo *Info)
     goto Exit;
   }
 
-  ThreadNum = KernIntf->Thread->GetCurrentThread ();
-  StackBase = KernIntf->Thread->ThreadGetUnsafeSPBase (ThreadNum);
-  StackCurrent = KernIntf->Thread->ThreadGetUnsafeSPCurrent (ThreadNum);
+  if (KernIntf->Version == EFI_KERNEL_PROTOCOL_VERSION) {
+    KernIntfLatestVersion = TRUE;
+    ThreadNum = KernIntf->Thread->GetCurrentThread ();
+    StackCurrent = KernIntf->Thread->ThreadGetUnsafeSPCurrent (ThreadNum);
+    StackBase = KernIntf->Thread->ThreadGetUnsafeSPBase (ThreadNum);
+  }
 
   DataSize = sizeof (KernelSizeReserved);
   Status = gRT->GetVariable ((CHAR16 *)L"KernelSize", &gQcomTokenSpaceGuid,
@@ -1302,7 +1306,8 @@ BootLinux (BootInfo *Info)
                   (VOID *)BootParamlistPtr.RamdiskLoadAddr,
                   (UINTN)RamdiskSizeActual,
                   (VOID *)BootParamlistPtr.DeviceTreeLoadAddr, DT_SIZE_2MB,
-                  (VOID *)StackCurrent, (UINTN)StackBase);
+                  KernIntfLatestVersion, (VOID *)StackCurrent,
+                  (UINTN)StackBase);
 
   BootStatsSetTimeStamp (BS_KERNEL_ENTRY);
 

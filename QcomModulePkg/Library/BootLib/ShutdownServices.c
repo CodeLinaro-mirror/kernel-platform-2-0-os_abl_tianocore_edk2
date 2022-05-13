@@ -13,6 +13,8 @@
  *  WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR
  *IMPLIED.
  *
+ *Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  **/
 
 #include "ShutdownServices.h"
@@ -82,15 +84,18 @@ EFI_STATUS ShutdownUefiBootServices (VOID)
 EFI_STATUS PreparePlatformHardware (EFI_KERNEL_PROTOCOL *KernIntf,
     VOID *KernelLoadAddr, UINTN KernelSizeActual, VOID *RamdiskLoadAddr,
     UINTN RamdiskSizeActual, VOID *DeviceTreeLoadAddr,
-    UINTN DeviceTreeSizeActual, VOID *CallerStackCurrent, UINTN CallerStackBase)
+    UINTN DeviceTreeSizeActual, BOOLEAN KernIntfLatestVersion,
+    VOID *CallerStackCurrent, UINTN CallerStackBase)
 {
   Thread *ThreadNum;
   VOID *StackBase;
   VOID **StackCurrent;
 
-  ThreadNum = KernIntf->Thread->GetCurrentThread ();
-  StackBase = KernIntf->Thread->ThreadGetUnsafeSPBase (ThreadNum);
-  StackCurrent = KernIntf->Thread->ThreadGetUnsafeSPCurrent (ThreadNum);
+  if (KernIntfLatestVersion) {
+    ThreadNum = KernIntf->Thread->GetCurrentThread ();
+    StackCurrent = KernIntf->Thread->ThreadGetUnsafeSPCurrent (ThreadNum);
+    StackBase = KernIntf->Thread->ThreadGetUnsafeSPBase (ThreadNum);
+  }
 
   ArmDisableBranchPrediction ();
 
@@ -102,10 +107,12 @@ EFI_STATUS PreparePlatformHardware (EFI_KERNEL_PROTOCOL *KernIntf,
   WriteBackInvalidateDataCacheRange (KernelLoadAddr, KernelSizeActual);
   WriteBackInvalidateDataCacheRange (RamdiskLoadAddr, RamdiskSizeActual);
   WriteBackInvalidateDataCacheRange (DeviceTreeLoadAddr, DeviceTreeSizeActual);
-  WriteBackInvalidateDataCacheRange ((VOID *)StackCurrent,
+  if (KernIntfLatestVersion) {
+    WriteBackInvalidateDataCacheRange ((VOID *)StackCurrent,
                   (UINTN)StackBase - (UINTN)StackCurrent);
-  WriteBackInvalidateDataCacheRange (CallerStackCurrent,
+    WriteBackInvalidateDataCacheRange (CallerStackCurrent,
                   CallerStackBase - (UINTN)CallerStackCurrent);
+  }
 
   ArmCleanDataCache ();
   ArmInvalidateInstructionCache ();
