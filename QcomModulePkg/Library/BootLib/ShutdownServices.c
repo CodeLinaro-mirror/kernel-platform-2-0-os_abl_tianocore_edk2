@@ -12,6 +12,28 @@
  *  THE PROGRAM IS DISTRIBUTED UNDER THE BSD LICENSE ON AN "AS IS" BASIS,
  *  WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR
  *IMPLIED.
+ */
+
+ /*
+ * Changes from Qualcomm Innovation Center are provided under the following license:
+ *
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
+ *  Redistribution and use in source and binary forms, with or without
+ *  modification, are permitted (subject to the limitations in the
+ *  disclaimer below) provided that the following conditions are met:
+ *
+ *      * Redistributions of source code must retain the above copyright
+ *        notice, this list of conditions and the following disclaimer.
+ *
+ *      * Redistributions in binary form must reproduce the above
+ *        copyright notice, this list of conditions and the following
+ *        disclaimer in the documentation and/or other materials provided
+ *        with the distribution.
+ *
+ *      * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+ *        contributors may be used to endorse or promote products derived
+ *        from this software without specific prior written permission.
  *
  *
  */
@@ -126,7 +148,7 @@ EFI_STATUS PreparePlatformHardware (EFI_KERNEL_PROTOCOL *KernIntf,
   VOID *StackBase;
   VOID **StackCurrent;
 
-  if (KernIntfLatestVersion) {
+  if (KernIntf->Version >= EFI_KERNEL_PROTOCOL_VERSION) {
     ThreadNum = KernIntf->Thread->GetCurrentThread ();
     StackCurrent = KernIntf->Thread->ThreadGetUnsafeSPCurrent (ThreadNum);
     StackBase = KernIntf->Thread->ThreadGetUnsafeSPBase (ThreadNum);
@@ -142,7 +164,7 @@ EFI_STATUS PreparePlatformHardware (EFI_KERNEL_PROTOCOL *KernIntf,
   WriteBackInvalidateDataCacheRange (KernelLoadAddr, KernelSizeActual);
   WriteBackInvalidateDataCacheRange (RamdiskLoadAddr, RamdiskSizeActual);
   WriteBackInvalidateDataCacheRange (DeviceTreeLoadAddr, DeviceTreeSizeActual);
-  if (KernIntfLatestVersion) {
+  if (KernIntf->Version >= EFI_KERNEL_PROTOCOL_VERSION) {
     WriteBackInvalidateDataCacheRange ((VOID *)StackCurrent,
                   (UINTN)StackBase - (UINTN)StackCurrent);
     WriteBackInvalidateDataCacheRange (CallerStackCurrent,
