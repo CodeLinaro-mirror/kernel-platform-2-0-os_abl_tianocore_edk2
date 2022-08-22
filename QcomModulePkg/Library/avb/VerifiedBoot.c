@@ -78,6 +78,7 @@ STATIC CONST CHAR8 *KeymasterLoadState = " androidboot.keymaster=1";
 STATIC CONST CHAR8 *DmVerityCmd = " root=/dev/dm-0 dm=\"system none ro,0 1 "
                                     "android-verity";
 STATIC CONST CHAR8 *Space = " ";
+extern UINT64 FlashlessBootImageAddr;
 
 #define MAX_NUM_REQ_PARTITION    8
 #define MAX_PROPERTY_SIZE        10
@@ -345,6 +346,33 @@ IsRootCmdLineUpdated (BootInfo *Info)
   }
 }
 
+STATIC EFI_STATUS
+LocateImageNoAuth (BootInfo *Info, UINT32 *PageSize)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  UINT32 ImageHdrSize = BOOT_IMG_MAX_PAGE_SIZE;
+
+  Info->Images[0].ImageBuffer = (VOID *)FlashlessBootImageAddr;
+  Status = CheckImageHeader (Info->Images[0].ImageBuffer, ImageHdrSize,
+                             NULL, 0, (UINT32 *)&(Info->Images[0].ImageSize),
+                             PageSize, FALSE, NULL);
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Unable to locate image in memory\n"));
+    return Status;
+  }
+
+  Info->NumLoadedImages = 1;
+  Info->Images[0].Name = AllocateZeroPool (StrLen (Info->Pname) + 1);
+  if (!Info->Images[0].Name) {
+    DEBUG ((EFI_D_ERROR, "Out of memory for image name\n"));
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  /* Flow ahead searches for Images.Name to find "boot" so we make it as "boot"
+   * as if we loaded from the boot partition */
+  UnicodeStrToAsciiStr (Info->Pname, Info->Images[0].Name);
+  return Status;
+}
 
 /**
   Load Partition Boot image if the boot image is v3
@@ -424,6 +452,15 @@ LoadBootImageNoAuth (BootInfo *Info, UINT32 *PageSize, BOOLEAN *FastbootPath)
   VOID *RecoveryImageHdrBuffer = NULL;
   UINT32 RecoveryImageHdrSize = 0;
   BOOLEAN BootImageLoaded;
+  /* In case of flashless LE devices images are already loaded and verified
+   * by previous bootloaders, so just fill the BootInfo structure with
+   * required parameters
+   */
+  if (Info->FlashlessBoot) {
+    GUARD (LocateImageNoAuth (Info, PageSize));
+    goto SkipImageVerification;
+  }
+
 
   /** The Images[0].ImageBuffer would have been loaded with the boot image
    *  already if we are coming from fastboot boot path. Ignore loading it
@@ -509,6 +546,7 @@ LoadBootImageNoAuth (BootInfo *Info, UINT32 *PageSize, BOOLEAN *FastbootPath)
 
   Info->Images[0].ImageSize = ImageSizeActual;
 
+SkipImageVerification:
   if (Info->HeaderVersion >= BOOT_HEADER_VERSION_THREE) {
     Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"vendor_boot");
     if (Status != EFI_SUCCESS) {
@@ -1088,42 +1126,163 @@ ComputeVbMetaDigest (AvbSlotVerifyData* SlotData, CHAR8* Digest) {
   avb_memcpy (Digest, avb_sha256_final(&Ctx), AVB_SHA256_DIGEST_SIZE);
 }
 
-static UINT32 ParseBootSecurityLevel (CONST CHAR8 *BootSecurityLevel,
-                                      size_t BootSecurityLevelSize)
-{
-  UINT32 PatchLevelDate = 0;
-  UINT32 PatchLevelMonth = 0;
-  UINT32 PatchLevelYear = 0;
-  UINT32 SeparatorCount = 0;
-  UINT32 Count = 0;
 
-  /*Parse the value of security patch as per YYYY-MM-DD format*/
-  while (Count < BootSecurityLevelSize) {
-    if (BootSecurityLevel[Count] == '-') {
-      SeparatorCount++;
+static UINT32 ParseFooterOsVersion (CONST CHAR8 *Ptr, UINTN Size)
+{
+  UINT32 Major = 0;
+  UINT32 Minor = 0;
+  UINT32 SubMinor = 0;
+  UINT32 Separator = 0;
+  UINTN Index = 0;
+
+  while (Index < Size) {
+    if (Ptr[Index] == '.') {
+      Separator++;
     }
-    else if (SeparatorCount == 2) {
-      PatchLevelDate *= 10;
-      PatchLevelDate += (BootSecurityLevel[Count] - '0');
+    else if (Separator == 0) {
+      Major *= 10;
+      Major += Ptr[Index] - '0';
     }
-    else if (SeparatorCount == 1) {
-      PatchLevelMonth *= 10;
-      PatchLevelMonth += (BootSecurityLevel[Count] - '0');
+    else if (Separator == 1) {
+      Minor *= 10;
+      Minor += Ptr[Index] - '0';
     }
-    else if (SeparatorCount == 0) {
-      PatchLevelYear *= 10;
-      PatchLevelYear += (BootSecurityLevel[Count] - '0');
+    else if (Separator == 2) {
+      SubMinor *= 10;
+      SubMinor += Ptr[Index] - '0';
     }
     else {
-      return -1;
+      return 0;
     }
-    Count++;
+
+    Index++;
   }
 
-  PatchLevelDate = PatchLevelDate << 11;
-  PatchLevelYear = (PatchLevelYear - 2000) << 4;
-  return (PatchLevelDate | PatchLevelYear | PatchLevelMonth);
+  return ((Major << 14) | (Minor << 7) | SubMinor);
 }
+
+
+static UINT32 ParseFooterSecPatch (CONST CHAR8 *Ptr, UINTN Size)
+{
+  UINT32 Year = 0;
+  UINT32 Month = 0;
+  UINT32 Day = 0;
+  UINT32 Separator = 0;
+  UINTN Index = 0;
+
+  while (Index < Size) {
+    if (Ptr[Index] == '-') {
+      Separator++;
+    }
+    else if (Separator == 0) {
+      Year *= 10;
+      Year += Ptr[Index] - '0';
+    }
+    else if (Separator == 1) {
+      Month *= 10;
+      Month += Ptr[Index] - '0';
+    }
+    else if (Separator == 2) {
+      Day *= 10;
+      Day += Ptr[Index] - '0';
+    }
+    else {
+      return 0;
+    }
+
+    Index++;
+  }
+
+  if (Year == 0 ||
+    Year < 2000 ||
+    Month == 0 ||
+    Month > 12 ||
+    Day == 0 ||
+    Day > 31) {
+    return 0;
+  }
+
+  return ((Day << 11) | ((Year - 2000) << 4) | Month);
+}
+
+
+static EFI_STATUS GetOsVerAndSecPactchLevel (AvbSlotVerifyData *SlotData,
+                                             boot_img_hdr *BootImgHdr,
+                                             UINT32 *OsVersion,
+                                             UINT32 *SecPatch)
+{
+  CONST CHAR8 *PropValPtr  = NULL;
+  UINTN PropValSize = 0;
+  UINT32 OsVersionRaw;
+
+  PropValPtr = avb_property_lookup (SlotData->vbmeta_images[0].vbmeta_data,
+                                    SlotData->vbmeta_images[0].vbmeta_size,
+                                    "com.android.build.boot.os_version",
+                                    0,
+                                    &PropValSize);
+  if (PropValPtr != NULL) {
+    *OsVersion = ParseFooterOsVersion (PropValPtr, PropValSize);
+    if (*OsVersion == 0) {
+      DEBUG ((EFI_D_ERROR, "Footer os_version format invalid\n"));
+      return EFI_INVALID_PARAMETER;
+    }
+  }
+  else {
+    DEBUG ((EFI_D_ERROR, "Footer osP_version prop not found \n"));
+    goto Try_Header;
+  }
+
+  PropValPtr = NULL;
+  PropValPtr = avb_property_lookup (SlotData->vbmeta_images[0].vbmeta_data,
+                                    SlotData->vbmeta_images[0].vbmeta_size,
+                                    "com.android.build.boot.security_patch",
+                                    0,
+                                    &PropValSize);
+  if (PropValPtr != NULL) {
+    *SecPatch = ParseFooterSecPatch (PropValPtr, PropValSize);
+    if (*SecPatch == 0) {
+      DEBUG ((EFI_D_ERROR, "Footer security_patch format invalid\n"));
+      return EFI_INVALID_PARAMETER;
+    }
+  }
+  else {
+    DEBUG ((EFI_D_ERROR, "Footer SecPatch prop not found \n"));
+    goto Try_Header;
+  }
+
+  DEBUG ((EFI_D_INFO, "Ftr OsVer:0x%x SPL:0x%x\n", *OsVersion, *SecPatch));
+  return EFI_SUCCESS;
+
+Try_Header:
+
+  if (BootImgHdr->header_version >= BOOT_HEADER_VERSION_THREE) {
+    OsVersionRaw = ((boot_img_hdr_v3 *)BootImgHdr)->os_version;
+  }
+  else {
+    OsVersionRaw = ((boot_img_hdr *)BootImgHdr)->os_version;
+  }
+
+  if (OsVersionRaw == 0) {
+    DEBUG ((EFI_D_ERROR, "Boot image header OS version == 0 \n"));
+    return EFI_INVALID_PARAMETER;
+  }
+
+  *OsVersion = (OsVersionRaw >> 11) & 0x1FFFFF;
+  if (*OsVersion == 0) {
+    DEBUG ((EFI_D_ERROR, "Header Os Version format invalid\n"));
+    return EFI_INVALID_PARAMETER;
+  }
+
+  *SecPatch = OsVersionRaw & 0x7FF;
+  if (*SecPatch == 0) {
+    DEBUG ((EFI_D_ERROR, "Header security patch format invalid\n"));
+    return EFI_INVALID_PARAMETER;
+  }
+
+  DEBUG ((EFI_D_INFO, "Hdr OsVer:0x%x SPL:0x%x\n", *OsVersion, *SecPatch));
+  return EFI_SUCCESS;
+}
+
 
 STATIC BOOLEAN
 IsValidPartition (Slot *Slot, CONST CHAR16 *Name)
@@ -1146,6 +1305,7 @@ IsValidPartition (Slot *Slot, CONST CHAR16 *Name)
           Index >= MAX_NUM_PARTITIONS) ?
           FALSE : TRUE;
 }
+
 
 STATIC EFI_STATUS
 LoadImageAndAuthVB2 (BootInfo *Info)
@@ -1172,10 +1332,7 @@ LoadImageAndAuthVB2 (BootInfo *Info)
   VOID *RecoveryImageBuffer = NULL;
   UINTN RecoveryImageSize = 0;
   KMRotAndBootState Data = {0};
-  CONST CHAR8 *BootSecurityLevel = NULL;
-  size_t BootSecurityLevelSize = 0;
-  BOOLEAN DateSupport = FALSE;
-  CONST boot_img_hdr *BootImgHdr = NULL;
+  boot_img_hdr *BootImgHdr = NULL;
   AvbSlotVerifyFlags VerifyFlags =
       AllowVerificationError ? AVB_SLOT_VERIFY_FLAGS_ALLOW_VERIFICATION_ERROR
                              : AVB_SLOT_VERIFY_FLAGS_NONE;
@@ -1183,7 +1340,6 @@ LoadImageAndAuthVB2 (BootInfo *Info)
       AVB_HASHTREE_ERROR_MODE_MANAGED_RESTART_AND_EIO;
   CHAR8 Digest[AVB_SHA256_DIGEST_SIZE];
   BOOLEAN UpdateRollback = FALSE;
-  UINT32 OSVersion;
 
   Info->BootState = RED;
   GUARD (VBCommonInit (Info));
@@ -1448,43 +1604,10 @@ LoadImageAndAuthVB2 (BootInfo *Info)
   Data.PublicKeyLength = UserData->PublicKeyLen;
   Data.PublicKey = UserData->PublicKey;
 
-  GUARD_OUT (KeyMasterGetDateSupport (&DateSupport));
-
-  if (BootImgHdr->header_version >= BOOT_HEADER_VERSION_THREE) {
-    OSVersion = ((boot_img_hdr_v3 *)(ImageBuffer))->os_version;
-  } else {
-    OSVersion = BootImgHdr->os_version;
-  }
-
-  /* Send date value in security patch only when KM TA supports it and the
-   * property is available in vbmeta data, send the old value in other cases
-  */
-  DEBUG ((EFI_D_VERBOSE, "DateSupport: %d\n", DateSupport));
-  if (DateSupport) {
-    BootSecurityLevel = avb_property_lookup (
-                           SlotData->vbmeta_images[0].vbmeta_data,
-                           SlotData->vbmeta_images[0].vbmeta_size,
-                           "com.android.build.boot.security_patch",
-                           0, &BootSecurityLevelSize);
-
-    if (BootSecurityLevel != NULL &&
-        BootSecurityLevelSize == MAX_PROPERTY_SIZE) {
-      Data.SystemSecurityLevel = ParseBootSecurityLevel (BootSecurityLevel,
-                                                         BootSecurityLevelSize);
-      if (Data.SystemSecurityLevel < 0) {
-        DEBUG ((EFI_D_ERROR, "System security patch level format invalid\n"));
-        Status = EFI_INVALID_PARAMETER;
-        goto out;
-      }
-    }
-    else {
-      Data.SystemSecurityLevel = (OSVersion & 0x7FF);
-    }
-  }
-  else {
-    Data.SystemSecurityLevel = (OSVersion & 0x7FF);
-  }
-  Data.SystemVersion = (OSVersion & 0xFFFFF800) >> 11;
+  GUARD_OUT (GetOsVerAndSecPactchLevel (SlotData,
+                                        BootImgHdr,
+                                        &Data.SystemVersion,
+                                        &Data.SystemSecurityLevel));
 
   GUARD_OUT (KeyMasterSetRotAndBootState (&Data));
   ComputeVbMetaDigest (SlotData, (CHAR8 *)&Digest);
@@ -1614,10 +1737,21 @@ STATIC EFI_STATUS LoadImageAndAuthForLE (BootInfo *Info)
     CHAR8 *SystemPath = NULL;
     UINT32 SystemPathLen = 0;
     BOOLEAN SecureDevice = FALSE;
+    UINT32 PageSize = 0;
     /*Load image*/
     GUARD (VBAllocateCmdLine (Info));
     GUARD (VBCommonInit (Info));
-    GUARD (LoadImageNoAuth (Info));
+
+    /* In case of flashless LE devices images are already loaded and verified
+     * by previous bootloaders, so just fill the BootInfo structure with
+     * required parameters
+     */
+    if (Info->FlashlessBoot) {
+      GUARD (LocateImageNoAuth (Info, &PageSize));
+      goto skip_verification;
+    } else {
+      GUARD (LoadImageNoAuth (Info));
+    }
 
     Status = IsSecureDevice (&SecureDevice);
     if (Status != EFI_SUCCESS) {
@@ -1722,6 +1856,10 @@ LoadImageAndAuth (BootInfo *Info)
     return EFI_INVALID_PARAMETER;
   }
 
+  if (Info->FlashlessBoot) {
+    goto get_ptn_name;
+  }
+
   /* check early if recovery exists and has a kernel size */
   Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"recovery", &RecoveryHdr,
                                      &RecoveryHdrSz);
@@ -1768,6 +1906,7 @@ LoadImageAndAuth (BootInfo *Info)
                ALIGN_PAGES (BOOT_IMG_MAX_PAGE_SIZE, ALIGNMENT_MASK_4KB));
   }
 
+get_ptn_name:
   /* Get Partition Name*/
   if (!Info->MultiSlotBoot) {
     if (Info->BootIntoRecovery &&

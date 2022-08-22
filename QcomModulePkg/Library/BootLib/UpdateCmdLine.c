@@ -80,6 +80,7 @@
 #include "UpdateCmdLine.h"
 #include "Recovery.h"
 #include "LECmdLine.h"
+#include "EarlyEthernet.h"
 
 #define SIZE_OF_DELIM 2
 #define PARAM_DELIM "\n"
@@ -110,10 +111,18 @@ STATIC CHAR8 *RootCmdLine = " rootwait ro init=";
 STATIC CHAR8 *InitCmdline = INIT_BIN;
 STATIC CHAR8 *SkipRamFs = " skip_initramfs";
 
+STATIC CHAR8 IPv4AddrBufCmdLine[MAX_IP_ADDR_BUF];
+STATIC CHAR8 IPv6AddrBufCmdLine[MAX_IP_ADDR_BUF];
+STATIC CHAR8 MacEthAddrBufCmdLine[MAX_IP_ADDR_BUF];
+
 /* Display command line related structures */
 #define MAX_DISPLAY_CMD_LINE 256
 STATIC CHAR8 DisplayCmdLine[MAX_DISPLAY_CMD_LINE];
 STATIC UINTN DisplayCmdLineLen = sizeof (DisplayCmdLine);
+
+#define MAX_HW_FENCE_CMD_LINE 32
+STATIC CHAR8 HwFenceCmdLine[MAX_HW_FENCE_CMD_LINE];
+STATIC UINTN HwFenceCmdLineLen = sizeof (HwFenceCmdLine);
 
 #define MAX_DTBO_IDX_STR 64
 STATIC CHAR8 *AndroidBootDtboIdx = " androidboot.dtbo_idx=";
@@ -345,6 +354,18 @@ STATIC VOID GetDisplayCmdline (VOID)
   }
 }
 
+STATIC VOID GetHwFenceCmdline (VOID)
+{
+  EFI_STATUS Status;
+
+  Status = gRT->GetVariable ((CHAR16 *)L"HwFenceConfiguration",
+                             &gQcomTokenSpaceGuid, NULL, &HwFenceCmdLineLen,
+                             HwFenceCmdLine);
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Unable to get hw fence Config, %r\n", Status));
+  }
+}
+
 /*
  * Returns length = 0 when there is failure.
  */
@@ -362,6 +383,12 @@ GetSystemPath (CHAR8 **SysPath, BootInfo *Info)
   if (!*SysPath) {
     DEBUG ((EFI_D_ERROR, "Failed to allocated memory for System path query\n"));
     return 0;
+  }
+
+  if (Info->FlashlessBoot) {
+     AsciiSPrint (*SysPath, MAX_PATH_SIZE,
+                     " rootfstype=squashfs root=/dev/ram0");
+     return AsciiStrLen (*SysPath);
   }
 
   if (IsLEVariant () &&
@@ -598,6 +625,9 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
   Src = Param->DisplayCmdLine;
   AsciiStrCatS (Dst, MaxCmdLineLen, Src);
 
+  Src = Param->HwFenceCmdLine;
+  AsciiStrCatS (Dst, MaxCmdLineLen, Src);
+
   if (Param->MdtpActive) {
     Src = Param->MdtpActiveFlag;
     AsciiStrCatS (Dst, MaxCmdLineLen, Src);
@@ -691,6 +721,15 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
     AsciiStrCatS (Dst, MaxCmdLineLen, Src);
   } else if (Param->NoPasr != NULL) {
     Src = Param->NoPasr;
+    AsciiStrCatS (Dst, MaxCmdLineLen, Src);
+  }
+
+  if (EarlyEthEnabled ()) {
+    Src = Param->EarlyIPv4CmdLine;
+    AsciiStrCatS (Dst, MaxCmdLineLen, Src);
+    Src = Param->EarlyIPv6CmdLine;
+    AsciiStrCatS (Dst, MaxCmdLineLen, Src);
+    Src = Param->EarlyEthMacCmdLine;
     AsciiStrCatS (Dst, MaxCmdLineLen, Src);
   }
 
@@ -836,6 +875,7 @@ UpdateBootConfigParams (LIST_ENTRY *BootConfigListHead,
   Dst[AsciiStrLen (Dst) + 1] = '\0';
   *FinalBootConfig = Dst;
   *FinalBootConfigLen = AsciiStrLen (Dst) + 1;
+
   return EFI_SUCCESS;
 }
 VOID
@@ -884,6 +924,7 @@ EFI_STATUS
 UpdateCmdLine (BootParamlist *BootParamlistPtr,
                CHAR8 *FfbmStr,
                BOOLEAN Recovery,
+               BOOLEAN FlashlessBoot,
                BOOLEAN AlarmBoot,
                CONST CHAR8 *VBCmdLine,
                UINT32 HeaderVersion)
@@ -921,10 +962,12 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
   BootConfigListHead = (LIST_ENTRY*) AllocateZeroPool (sizeof (LIST_ENTRY));
   InitializeListHead (BootConfigListHead);
 
-  Status = BoardSerialNum (StrSerialNum, sizeof (StrSerialNum));
-  if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Error Finding board serial num: %x\n", Status));
-    return Status;
+  if (!FlashlessBoot) {
+    Status = BoardSerialNum (StrSerialNum, sizeof (StrSerialNum));
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "Error Finding board serial num: %x\n", Status));
+      return Status;
+    }
   }
 
   if (CmdLine && CmdLine[0]) {
@@ -1131,6 +1174,15 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
   AddtoBootConfigList (BootConfigFlag, DisplayCmdLine, NULL,
                    BootConfigListHead, ParamLen, 0);
 
+  GetHwFenceCmdline ();
+  ParamLen = AsciiStrLen (HwFenceCmdLine);
+  BootConfigFlag = IsAndroidBootParam (HwFenceCmdLine,
+                             ParamLen, HeaderVersion);
+  ADD_PARAM_LEN (BootConfigFlag, ParamLen, CmdLineLen,
+                                       BootConfigLen);
+  AddtoBootConfigList (BootConfigFlag, HwFenceCmdLine, NULL,
+                   BootConfigListHead, ParamLen, 0);
+
   if (!IsLEVariant ()) {
     DtboIdx = GetDtboIdx ();
     if (DtboIdx != INVALID_PTN) {
@@ -1234,6 +1286,15 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
     Param.MemOffAmt = NULL;
   }
 
+  if (EarlyEthEnabled ()) {
+    GetEarlyEthInfoFromPartition (IPv4AddrBufCmdLine,
+                                 IPv6AddrBufCmdLine,
+                                 MacEthAddrBufCmdLine);
+    CmdLineLen += AsciiStrLen (IPv4AddrBufCmdLine);
+    CmdLineLen += AsciiStrLen (IPv6AddrBufCmdLine);
+    CmdLineLen += AsciiStrLen (MacEthAddrBufCmdLine);
+  }
+
   /* 1 extra byte for NULL */
   CmdLineLen += 1;
 
@@ -1248,6 +1309,7 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
   Param.SlotSuffixAscii = SlotSuffixAscii;
   Param.ChipBaseBand = ChipBaseBand;
   Param.DisplayCmdLine = DisplayCmdLine;
+  Param.HwFenceCmdLine = HwFenceCmdLine;
   Param.CmdLine = CmdLine;
   Param.AlarmBootCmdLine = AlarmBootCmdLine;
   Param.MdtpActiveFlag = MdtpActiveFlag;
@@ -1267,6 +1329,12 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
   Param.DtbIdxStr = DtbIdxStr;
   Param.LEVerityCmdLine = LEVerityCmdLine;
   Param.HeaderVersion = HeaderVersion;
+
+  if (EarlyEthEnabled ()) {
+    Param.EarlyIPv4CmdLine = IPv4AddrBufCmdLine;
+    Param.EarlyIPv6CmdLine = IPv6AddrBufCmdLine;
+    Param.EarlyEthMacCmdLine = MacEthAddrBufCmdLine;
+  }
 
   Status = UpdateCmdLineParams (&Param, FinalCmdLine, BootParamlistPtr);
   if (Status != EFI_SUCCESS) {
