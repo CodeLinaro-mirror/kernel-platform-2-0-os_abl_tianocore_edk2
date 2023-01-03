@@ -33,6 +33,9 @@
 #define EARLY_ADDR_TERMINATOR   '#'
 #define IP_ADDR_STR_OFFSET   0
 #define MAC_ADDR_LEN   17
+#define PHY_ADDR_LEN   33
+#define IFACE_LEN      8
+#define SPEED_LEN      6
 
 /**
  *  Reads partition and try to extract IP addresses
@@ -41,7 +44,9 @@
  * @return EFI_STATUS
  */
 EFI_STATUS
-GetEarlyEthInfoFromPartition (CHAR8 *ipv4buf, CHAR8 *ipv6buf, CHAR8 *macbuf);
+GetEarlyEthInfoFromPartition (CHAR8 *ipv4buf, CHAR8 *ipv6buf, CHAR8 *macbuf,
+                              CHAR8 *phyaddrbuf, CHAR8 *ifacebuf,
+                              CHAR8 *speedbuf);
 
 BOOLEAN
 EarlyEthEnabled ();

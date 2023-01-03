@@ -133,6 +133,9 @@ typedef struct UpdateCmdLineParamList {
   CHAR8 *EarlyIPv4CmdLine;
   CHAR8 *EarlyIPv6CmdLine;
   CHAR8 *EarlyEthMacCmdLine;
+  CHAR8 *EarlyPhyAddrCmdLine;
+  CHAR8 *EarlyIFaceCmdLine;
+  CHAR8 *EarlySpeedCmdLine;
   CHAR8 *ResumeCmdLine;
   CONST CHAR8 *SystemdSlotEnv;
   CHAR8 *SilentBootModeCmdLine;
