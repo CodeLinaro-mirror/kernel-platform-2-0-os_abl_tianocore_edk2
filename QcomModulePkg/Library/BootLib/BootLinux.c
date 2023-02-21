@@ -112,16 +112,14 @@ SetLinuxBootCpu (UINT32 BootCpu)
   return;
 }
 
-#ifdef LINUX_BOOT_CPU_SELECTION_ENABLED
-#define BootCpuId TARGET_LINUX_BOOT_CPU_ID
-STATIC BOOLEAN
+#ifdef TARGET_LINUX_BOOT_CPU_ID
+BOOLEAN
 BootCpuSelectionEnabled (VOID)
 {
   return TRUE;
 }
 #else
-#define BootCpuId 0
-STATIC BOOLEAN
+BOOLEAN
 BootCpuSelectionEnabled (VOID)
 {
   return FALSE;
@@ -866,7 +864,8 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
     return EFI_INVALID_PARAMETER;
   }
 
-  if (Info->HasBootInitRamdisk) {
+  if ((Info->HasBootInitRamdisk) &&
+         (Info->HeaderVersion >= BOOT_HEADER_VERSION_FOUR)) {
     RamdiskImageBuffer = BootParamlistPtr->RamdiskBuffer;
   } else {
     RamdiskImageBuffer = BootParamlistPtr->ImageBuffer;
@@ -1338,7 +1337,8 @@ BootLinux (BootInfo *Info)
 
   /*Offsets are the location of the images within the boot image*/
 
-  if (!Info->HasBootInitRamdisk) {
+ if ((!Info->HasBootInitRamdisk) ||
+         (Info->HeaderVersion < BOOT_HEADER_VERSION_FOUR)) {
     BootParamlistPtr.RamdiskOffset = ADD_OF (BootParamlistPtr.PageSize,
                                              BootParamlistPtr.KernelSizeActual);
     if (!BootParamlistPtr.RamdiskOffset) {
@@ -1347,7 +1347,7 @@ BootLinux (BootInfo *Info)
                 BootParamlistPtr.PageSize, BootParamlistPtr.KernelSizeActual));
       return EFI_BAD_BUFFER_SIZE;
     }
-  }
+ }
 
   DEBUG ((EFI_D_VERBOSE, "Kernel Load Address: 0x%x\n",
                                         BootParamlistPtr.KernelLoadAddr));
@@ -1455,7 +1455,7 @@ BootLinux (BootInfo *Info)
                   (VOID *)BootParamlistPtr.DeviceTreeLoadAddr, DT_SIZE_2MB,
                   (VOID *)StackCurrent, (UINTN)StackBase);
 
-  BootStatsSetTimeStamp (BS_KERNEL_ENTRY);
+  BootStatsSetTimeStamp (BS_BL_END);
 
   if (IsVmEnabled ()) {
     DisableHypUartUsageForLogging ();
@@ -1887,9 +1887,9 @@ LoadImage (CHAR16 *Pname, VOID **ImageBuffer,
     return EFI_OUT_OF_RESOURCES;
   }
 
-  BootStatsSetTimeStamp (BS_KERNEL_LOAD_START);
+  BootStatsSetTimeStamp (BS_KERNEL_LOAD_BOOT_START);
   Status = LoadImageFromPartition (*ImageBuffer, &ImageSize, Pname);
-  BootStatsSetTimeStamp (BS_KERNEL_LOAD_DONE);
+  BootStatsSetTimeStamp (BS_KERNEL_LOAD_BOOT_END);
 
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Failed Kernel Size   : 0x%x\n", ImageSize));
