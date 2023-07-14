@@ -83,8 +83,9 @@
 #include <Library/HypervisorMvCalls.h>
 #include <Library/UpdateCmdLine.h>
 #include <Protocol/EFICardInfo.h>
-#include "RecoveryInfo.h"
+
 #include <Protocol/EFIClock.h>
+#include "RecoveryInfo.h"
 
 #define MAX_APP_STR_LEN 64
 #define MAX_NUM_FS 10
